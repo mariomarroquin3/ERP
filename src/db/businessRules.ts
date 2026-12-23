@@ -93,6 +93,16 @@ export async function snapshotOrderItemAttribute(
   }
 
   const attr = attrRows[0];
+
+  const [itemRows]: any = await conn.query(`SELECT product_id FROM order_items WHERE id = ?`, [orderItemId]);
+  if (itemRows.length === 0 || itemRows[0].product_id !== attr.product_id) {
+    throw new BusinessRuleError(
+      '45004',
+      'ERR_ATTRIBUTE_VALUE_REQUIRED',
+      'El atributo seleccionado no pertenece al producto del pedido'
+    );
+  }
+
   const requiresCatalogValue = !!attr.requires_catalog_value;
 
   let valueLabel = '';
@@ -107,7 +117,7 @@ export async function snapshotOrderItemAttribute(
       );
     }
     const [valRows]: any = await conn.query(
-      `SELECT value, price_modifier FROM product_attribute_values WHERE id = ? AND attribute_id = ?`,
+      `SELECT value, price_modifier FROM product_attribute_values WHERE id = ? AND attribute_id = ? AND active = TRUE`,
       [attributeValueId, attributeId]
     );
     if (valRows.length === 0) {
@@ -291,11 +301,14 @@ export async function validateAndCheckOverpayment(
   amount: number
 ): Promise<void> {
   const [orderRows]: any = await conn.query(
-    `SELECT total_price FROM orders WHERE id = ? FOR UPDATE`,
+    `SELECT total_price, status_id FROM orders WHERE id = ? FOR UPDATE`,
     [orderId]
   );
   if (orderRows.length === 0) {
     throw new Error('Pedido no encontrado');
+  }
+  if (Number(orderRows[0].status_id) === 6) {
+    throw new BusinessRuleError('45011', 'ERR_TERMINAL_STATE', 'No se pueden registrar pagos en un pedido cancelado.');
   }
   const totalPrice = Number(orderRows[0].total_price);
 
@@ -334,6 +347,14 @@ export async function validateDiscountAuthorization(
     throw new Error('Pedido no encontrado');
   }
   const totalPrice = Number(orderRows[0].total_price);
+
+  if (discount > totalPrice) {
+    throw new BusinessRuleError(
+      '45014',
+      'ERR_INVALID_DISCOUNT',
+      `El descuento de $${discount.toFixed(2)} no puede ser mayor que el total del pedido ($${totalPrice.toFixed(2)}).`
+    );
+  }
 
   if (totalPrice > 0) {
     const discountPercentage = (discount / totalPrice) * 100;

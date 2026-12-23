@@ -22,12 +22,15 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { Product, ProductAttribute, ProductSize, User } from '../types';
 import { useTheme } from '../contexts/ThemeContext';
+import { localDateStr } from '../utils/date';
 
 interface OrderFormProps {
   token: string;
   onSuccess: () => void;
   onCancel: () => void;
 }
+
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
 
 const getDaysForPriority = (p: 'low' | 'medium' | 'high' | 'urgent'): number => {
   switch (p) {
@@ -131,9 +134,7 @@ export default function OrderForm({ token, onSuccess, onCancel }: OrderFormProps
   useEffect(() => {
     fetchInitialData();
     // Default dates
-    const start = new Date();
-    start.setDate(start.getDate() + 1);
-    const startStr = start.toISOString().split('T')[0];
+    const startStr = localDateStr(1);
     setProductionStartDate(startStr);
 
     const deliveryStr = calculateSuggestedDate(startStr, 'medium');
@@ -331,11 +332,14 @@ export default function OrderForm({ token, onSuccess, onCancel }: OrderFormProps
       production_start_date: productionStartDate,
       product_id: parseInt(selectedProductId, 10),
       sizes: sizesPayload,
-      attributes: Object.entries(attributeSelections).map(([id, s]: [string, any]) => ({
-        attribute_id: parseInt(id, 10),
-        attribute_value_id: s.attribute_value_id,
-        custom_value: s.custom_value
-      })),
+      attributes: Object.entries(attributeSelections)
+        .map(([id, s]: [string, any]) => ({
+          attribute_id: parseInt(id, 10),
+          attribute_value_id: s.attribute_value_id,
+          custom_value: s.custom_value
+        }))
+        // Optional attributes left blank are not sent
+        .filter((a) => a.attribute_value_id || (a.custom_value && a.custom_value.trim() !== '')),
       files: attachedFiles
     };
 
@@ -994,7 +998,15 @@ export default function OrderForm({ token, onSuccess, onCancel }: OrderFormProps
                           onChange={(e) => {
                             const file = e.target.files?.[0];
                             if (file) {
-                              if (!file.type.startsWith('image/')) return;
+                              e.target.value = '';
+                              if (!/^image\/(png|jpe?g|gif|webp)$/.test(file.type)) {
+                                setFormError('Solo se pueden adjuntar imágenes PNG, JPG, GIF o WebP.');
+                                return;
+                              }
+                              if (file.size > MAX_ATTACHMENT_BYTES) {
+                                setFormError('La imagen supera el máximo de 5 MB. Reduzca su tamaño e inténtelo de nuevo.');
+                                return;
+                              }
                               const reader = new FileReader();
                               reader.onload = (event) => {
                                 if (event.target?.result) {

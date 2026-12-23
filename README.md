@@ -41,6 +41,8 @@ Complete como mínimo:
 | `DATABASE_URL` | Panel de Supabase > **Connect** > *Session pooler*. Reemplace `[YOUR-PASSWORD]`. |
 | `JWT_SECRET` | `node -e "console.log(require('crypto').randomBytes(48).toString('base64'))"` |
 | `ADMIN_EMAIL` / `ADMIN_PASSWORD` | El primer administrador; se crea al arrancar si no existe ninguno. |
+| `APP_TIMEZONE` | Opcional. Zona horaria del negocio para calcular "hoy" (por defecto `America/El_Salvador`). |
+| `API_RATE_LIMIT` | Opcional. Peticiones permitidas por IP cada 15 minutos (por defecto 2000). |
 
 ## 3. Ejecutar
 
@@ -49,11 +51,11 @@ npm install
 npm run dev        # desarrollo (http://localhost:3000)
 ```
 
-Producción:
+Producción: agregue `NODE_ENV=production` a su `.env` (funciona igual en Windows, macOS y Linux) y ejecute:
 
 ```bash
 npm run build
-NODE_ENV=production npm start
+npm start
 ```
 
 En producción el servidor se niega a arrancar si faltan `DATABASE_URL` o `JWT_SECRET`.

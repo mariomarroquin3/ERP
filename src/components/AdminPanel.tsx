@@ -25,6 +25,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Product, Size, WorkCalendar } from '../types';
 import { toast } from 'sonner';
 import { useTheme } from '../contexts/ThemeContext';
+import { localDateStr } from '../utils/date';
 
 interface AdminPanelProps {
   token: string;
@@ -330,10 +331,8 @@ export default function AdminPanel({ token }: AdminPanelProps) {
 
   const fetchCapacitySettings = async () => {
     setLoadingCatalogs(true);
-    const todayStr = new Date().toISOString().split('T')[0];
-    const end = new Date();
-    end.setDate(end.getDate() + 6); // next 7 days
-    const endStr = end.toISOString().split('T')[0];
+    const todayStr = localDateStr();
+    const endStr = localDateStr(6); // next 7 days
 
     try {
       const res = await fetch(`/api/capacity?start_date=${todayStr}&end_date=${endStr}`, {
@@ -346,9 +345,7 @@ export default function AdminPanel({ token }: AdminPanelProps) {
         
         // Ensure every day in range has all 10 stages (Corte to Despachado)
         for (let i = 0; i < 7; i++) {
-          const d = new Date();
-          d.setDate(d.getDate() + i);
-          const dateStr = d.toISOString().split('T')[0];
+          const dateStr = localDateStr(i);
           grouped[dateStr] = {
             date: dateStr,
             stages: { 1: 100, 2: 50, 3: 100, 4: 100, 5: 100, 6: 50, 7: 100, 8: 100, 9: 100, 10: 100 },
