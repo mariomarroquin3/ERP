@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { getDbPool, mockDb, BusinessRuleError, User, Product, ProductAttribute, ProductSize, Order, OrderItem, ProductionTask, WorkCalendar, Size, ProductAttributeValue, getProductionSchedule, ReworkEvent } from './db';
+import { getDbPool, mockDb, BusinessRuleError, User, Product, ProductAttribute, ProductSize, Order, OrderItem, ProductionTask, WorkCalendar, Size, ProductAttributeValue, getProductionSchedule, ReworkEvent, todayInAppTz, addDaysToDateStr } from './db';
 import {
   snapshotOrderItemSize,
   snapshotOrderItemAttribute,
@@ -28,6 +28,29 @@ export async function runWithRetry<T>(fn: () => Promise<T>, retries = 3, delay =
       return runWithRetry(fn, retries - 1, delay * 2);
     }
     throw error;
+  }
+}
+
+const TERMINAL_ORDER_STATUSES = [5, 6]; // entregado, cancelado
+
+/** Production and payment changes are not allowed once an order is delivered or cancelled. */
+async function assertOrderOpen(db: { query: (sql: string, params?: any[]) => Promise<[any, any]> } | null, orderId: number): Promise<void> {
+  let statusId: number | undefined;
+  if (db) {
+    const [rows]: any = await db.query('SELECT status_id FROM orders WHERE id = ?', [orderId]);
+    if (rows.length === 0) throw new Error('Pedido no encontrado');
+    statusId = rows[0].status_id;
+  } else {
+    const order = mockDb.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Pedido no encontrado');
+    statusId = order.status_id;
+  }
+  if (TERMINAL_ORDER_STATUSES.includes(Number(statusId))) {
+    throw new BusinessRuleError(
+      '45011',
+      'ERR_TERMINAL_STATE',
+      'El pedido ya está entregado o cancelado; no se pueden registrar cambios de producción ni pagos.'
+    );
   }
 }
 
@@ -347,9 +370,24 @@ export async function createOrder(payload: OrderCreationPayload): Promise<number
         const orderId = orderResult.insertId;
 
         // 2. Fetch product base price for snapshotting
-        const [prodRows]: any = await conn.query('SELECT base_price FROM products WHERE id = ?', [payload.product_id]);
+        const [prodRows]: any = await conn.query('SELECT base_price FROM products WHERE id = ? AND active = TRUE', [payload.product_id]);
         if (prodRows.length === 0) {
           throw new Error('Product not found');
+        }
+
+        // Required attributes must be filled in (the form checks this too, but the API must not trust it)
+        const [requiredAttrs]: any = await conn.query(
+          'SELECT id, attribute_name FROM product_attributes WHERE product_id = ? AND is_required = TRUE',
+          [payload.product_id]
+        );
+        const providedAttrIds = new Set(payload.attributes.map((a) => a.attribute_id));
+        const missing = requiredAttrs.filter((a: any) => !providedAttrIds.has(a.id));
+        if (missing.length > 0) {
+          throw new BusinessRuleError(
+            '45004',
+            'ERR_ATTRIBUTE_VALUE_REQUIRED',
+            `Falta completar los atributos obligatorios: ${missing.map((a: any) => a.attribute_name).join(', ')}`
+          );
         }
         const unitPrice = prodRows[0].base_price;
 
@@ -606,7 +644,7 @@ export async function getProductionTasks(dateStr?: string, orderId?: number): Pr
       );
       return rows;
     } else {
-      const queryDate = dateStr || new Date().toISOString().split('T')[0];
+      const queryDate = dateStr || todayInAppTz();
       const [rows]: any = await pool.query(
         `SELECT pt.*, 
                 ps.name as stage_name, 
@@ -650,7 +688,7 @@ export async function getProductionTasks(dateStr?: string, orderId?: number): Pr
           };
         });
     } else {
-      const queryDate = dateStr || new Date().toISOString().split('T')[0];
+      const queryDate = dateStr || todayInAppTz();
       return mockDb.productionTasks
         .filter((t) => t.start_date === queryDate)
         .map((t) => {
@@ -851,9 +889,10 @@ export async function updateTaskStatus(
           throw new Error('Task not found');
         }
         const task = tasks[0];
+        await assertOrderOpen(conn, task.order_id);
 
         // If stage completes (e.g. statusId = 3 completado), we might set actual end date
-        const endDateActual = statusId === 3 ? new Date().toISOString().split('T')[0] : null;
+        const endDateActual = statusId === 3 ? todayInAppTz() : null;
 
         await conn.query(
           `UPDATE production_tasks 
@@ -878,8 +917,9 @@ export async function updateTaskStatus(
           );
           const allDone = allTasks.every((t: any) => t.status_id === 3);
           if (allDone) {
+            // Only an order that is in production moves to listo_entrega (4); never revive a cancelled or delivered one
             await conn.query(
-              'UPDATE orders SET status_id = 4 WHERE id = ?', // listo_entrega (4)
+              'UPDATE orders SET status_id = 4 WHERE id = ? AND status_id = 3',
               [task.order_id]
             );
           }
@@ -897,10 +937,11 @@ export async function updateTaskStatus(
       const taskIndex = mockDb.productionTasks.findIndex((t) => t.id === taskId);
       if (taskIndex === -1) throw new Error('Task not found');
       const task = mockDb.productionTasks[taskIndex];
+      await assertOrderOpen(null, task.order_id);
 
       task.status_id = statusId;
       if (statusId === 3) {
-        task.end_date_actual = new Date().toISOString().split('T')[0];
+        task.end_date_actual = todayInAppTz();
       }
       if (!task.assigned_to) {
         task.assigned_to = userId;
@@ -923,7 +964,7 @@ export async function updateTaskStatus(
         const allDone = orderTasks.every((t) => t.status_id === 3);
         if (allDone) {
           const ord = mockDb.orders.find((o) => o.id === task.order_id);
-          if (ord) {
+          if (ord && ord.status_id === 3) {
             ord.status_id = 4; // listo_entrega
             ord.updated_at = new Date().toISOString();
           }
@@ -1514,6 +1555,9 @@ export async function createPayment(
     if (!order) {
       throw new Error('Pedido no encontrado');
     }
+    if (order.status_id === 6) {
+      throw new BusinessRuleError('45011', 'ERR_TERMINAL_STATE', 'No se pueden registrar pagos en un pedido cancelado.');
+    }
 
     const existingPayments = mockDb.payments.filter((p) => p.order_id === orderId);
     loggedPaidSoFar = existingPayments.reduce((sum, p) => sum + parseFloat(p.amount as any), 0);
@@ -1570,6 +1614,16 @@ export async function getInvoices(orderId?: number): Promise<any[]> {
       list = list.filter((i) => i.order_id === orderId);
     }
     return list.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+}
+
+/** An order gets one invoice at most, and never once it is cancelled. */
+function assertInvoiceAllowed(statusId: number, invoiceCount: number): void {
+  if (statusId === 6) {
+    throw new BusinessRuleError('45011', 'ERR_TERMINAL_STATE', 'No se pueden emitir facturas para un pedido cancelado.');
+  }
+  if (invoiceCount > 0) {
+    throw new BusinessRuleError('45015', 'ERR_INVOICE_EXISTS', 'Este pedido ya tiene una factura emitida.');
   }
 }
 
@@ -1634,6 +1688,13 @@ export async function createInvoice(
 
       // Perform validation and locking inside transaction
       subtotal = await validateDiscountAuthorization(conn, orderId, discount, userRole);
+
+      // The order row is locked above, so two concurrent requests cannot both pass this check.
+      const [stateRows]: any = await conn.query(
+        'SELECT o.status_id, (SELECT COUNT(*) FROM invoices i WHERE i.order_id = o.id) AS invoice_count FROM orders o WHERE o.id = ?',
+        [orderId]
+      );
+      assertInvoiceAllowed(Number(stateRows[0].status_id), Number(stateRows[0].invoice_count));
       
       let ventasNoSujetas = 0, ventasExentas = 0, ventasGravadas = 0;
       let ivaRetenido = 0, ivaPercibido = 0, retencionRenta = 0;
@@ -1689,7 +1750,12 @@ export async function createInvoice(
     seq.next_number += 1;
     invoiceNumber = `FAC-${String(nextNum).padStart(5, '0')}-${year}`;
 
+    assertInvoiceAllowed(order.status_id, mockDb.invoices.filter((i) => i.order_id === orderId).length);
+
     subtotal = order.total_price;
+    if (discount > subtotal) {
+      throw new BusinessRuleError('45014', 'ERR_INVALID_DISCOUNT', `El descuento de $${discount.toFixed(2)} no puede ser mayor que el total del pedido ($${subtotal.toFixed(2)}).`);
+    }
     const discountPercentage = (discount / subtotal) * 100;
     if (discountPercentage > 15 && userRole !== 'admin') {
       throw new BusinessRuleError(
@@ -1891,7 +1957,7 @@ export async function getReportStats(): Promise<any> {
   const efficiency = totalTasks > 0 ? Math.round((completedTasks / totalTasks) * 100) : 100;
 
   // Delayed Tasks: started/due before today and not completed (status_id != 3)
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = todayInAppTz();
   const delayedTasks = tasksList.filter((t) => t.start_date < todayStr && t.status_id !== 3).length;
 
   // 2. Finance Stats
@@ -2004,6 +2070,11 @@ export async function advanceTaskStage(
     const orderId = task.order_id;
     const currentStageId = task.stage_id;
 
+    if (task.status_id === 3) {
+      throw new BusinessRuleError('45012', 'ERR_INVALID_TRANSITION', 'Esta etapa ya fue completada.');
+    }
+    await assertOrderOpen(pool, orderId);
+
     // Find all tasks for this order, sorted by stage_id
     let allTasks: any[] = [];
     if (pool) {
@@ -2022,7 +2093,7 @@ export async function advanceTaskStage(
     const nextTask = allTasks[currentIndex + 1];
 
     // We will complete the current task
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = todayInAppTz();
 
     if (pool) {
       const conn = await pool.getConnection();
@@ -2044,10 +2115,15 @@ export async function advanceTaskStage(
           [taskId, userId, comment || 'Fase completada y avanzada por supervisor']
         );
 
-        if (!nextTask) {
-          // If no next task, it was the last task. Mark the order as Listo para entrega (status_id = 4)
+        // Mark the order as Listo para entrega (4) only when every stage is completed;
+        // finishing the last stage while an earlier one is in rework is not enough.
+        const [pendingRows]: any = await conn.query(
+          'SELECT COUNT(*) AS pending FROM production_tasks WHERE order_id = ? AND status_id <> 3',
+          [orderId]
+        );
+        if (pendingRows[0].pending === 0) {
           await conn.query(
-            'UPDATE orders SET status_id = 4, updated_at = NOW() WHERE id = ?',
+            'UPDATE orders SET status_id = 4, updated_at = NOW() WHERE id = ? AND status_id = 3',
             [orderId]
           );
         }
@@ -2074,9 +2150,10 @@ export async function advanceTaskStage(
         comment: comment || 'Fase completada y avanzada por supervisor',
       });
 
-      if (!nextTask) {
+      const allDone = mockDb.productionTasks.filter((t) => t.order_id === orderId).every((t) => t.status_id === 3);
+      if (allDone) {
         const ord = mockDb.orders.find((o) => o.id === orderId);
-        if (ord) {
+        if (ord && ord.status_id === 3) {
           ord.status_id = 4;
           ord.updated_at = new Date().toISOString();
         }
@@ -2177,7 +2254,16 @@ export async function createReworkEvent(
 
     const orderId = task.order_id;
     const originalStageId = task.stage_id;
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = todayInAppTz();
+
+    if (reworkType === 'hacer_de_nuevo' && targetStageId > originalStageId) {
+      throw new BusinessRuleError(
+        '45012',
+        'ERR_INVALID_TRANSITION',
+        'La etapa desde la que se rehace debe ser anterior o igual a la etapa actual.'
+      );
+    }
+    await assertOrderOpen(pool, orderId);
 
     let insertedId = 0;
 
@@ -2220,13 +2306,20 @@ export async function createReworkEvent(
             [orderId, targetStageId, originalStageId]
           );
 
+          // Re-schedule one stage per working day starting today, skipping days the
+          // calendar marks as non-working (e.g. Sundays) for that stage.
+          let cursor = todayStr;
           for (let i = 0; i < stagesToReset.length; i++) {
             const tToReset = stagesToReset[i];
-            
-            // Calculate start_date based on today + index
-            const newStartDateObj = new Date();
-            newStartDateObj.setDate(newStartDateObj.getDate() + i);
-            const newStartDate = newStartDateObj.toISOString().split('T')[0];
+
+            const [dayRows]: any = await conn.query(
+              `SELECT work_date FROM work_calendar
+               WHERE stage_id = ? AND work_date >= ? AND is_working_day = TRUE
+               ORDER BY work_date ASC LIMIT 1`,
+              [tToReset.stage_id, cursor]
+            );
+            const newStartDate: string = dayRows.length > 0 ? dayRows[0].work_date : cursor;
+            cursor = addDaysToDateStr(newStartDate, 1);
 
             // Validate capacity before updating the task start date
             await validateAndReserveCapacity(conn, tToReset.stage_id, newStartDate, tToReset.workload_points, tToReset.id);
@@ -2287,10 +2380,13 @@ export async function createReworkEvent(
           .filter((t) => t.order_id === orderId && t.stage_id >= targetStageId && t.stage_id <= originalStageId)
           .sort((a, b) => a.stage_id - b.stage_id);
 
-        tasksToReset.forEach((tToReset, i) => {
-          const newStartDateObj = new Date();
-          newStartDateObj.setDate(newStartDateObj.getDate() + i);
-          const newStartDate = newStartDateObj.toISOString().split('T')[0];
+        let cursor = todayStr;
+        tasksToReset.forEach((tToReset) => {
+          let newStartDate = cursor;
+          while (new Date(`${newStartDate}T12:00:00Z`).getUTCDay() === 0) {
+            newStartDate = addDaysToDateStr(newStartDate, 1);
+          }
+          cursor = addDaysToDateStr(newStartDate, 1);
 
           tToReset.status_id = 1;
           tToReset.end_date_actual = undefined;
@@ -2554,7 +2650,7 @@ export async function repairWorkCalendarDefaultDays(): Promise<void> {
 
 export async function extendWorkCalendar(daysAhead: number): Promise<void> {
   const pool = await getDbPool();
-  const today = calendarDateFromValue(formatCalendarDate(new Date()));
+  const today = calendarDateFromValue(todayInAppTz());
   const targetEnd = new Date(today);
   targetEnd.setDate(targetEnd.getDate() + daysAhead);
 

@@ -20,6 +20,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { ProductionTask, Order, User } from '../types';
 import { toast } from 'sonner';
+import { localDateStr } from '../utils/date';
 
 interface KanbanBoardProps {
   token: string;
@@ -50,7 +51,7 @@ const formatSimpleDate = (dateStr: string) => {
 
 export default function KanbanBoard({ token, user }: KanbanBoardProps) {
   const [tasks, setTasks] = useState<ProductionTask[]>([]);
-  const [selectedDate, setSelectedDate] = useState<string>(new Date().toISOString().split('T')[0]);
+  const [selectedDate, setSelectedDate] = useState<string>(localDateStr());
   const [viewMode, setViewMode] = useState<'active' | 'scheduled'>('active');
   const [loading, setLoading] = useState(false);
   const [statusUpdating, setStatusUpdating] = useState<number | null>(null);

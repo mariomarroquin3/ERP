@@ -103,7 +103,9 @@ app.use(helmet({
 // Define rate limiters
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200, // Limit each IP to 200 requests per 15 mins
+  // A shop or workshop usually shares one public IP; the dashboard alone fires
+  // 5 requests per refresh, so 200 per 15 min locked out normal use.
+  max: parseInt(process.env.API_RATE_LIMIT || '2000', 10),
   standardHeaders: true,
   legacyHeaders: false,
   validate: false,
@@ -557,7 +559,7 @@ app.post('/api/orders', authenticateToken, requireRole(['admin', 'tienda']), asy
       files 
     } = req.body;
 
-    if (!client_id || !client_name || !estimated_delivery_date || !production_start_date || !product_id || !sizes || sizes.length === 0) {
+    if (!client_id || !estimated_delivery_date || !production_start_date || !product_id || !sizes || sizes.length === 0) {
       return res.status(400).json({ success: false, message: 'Faltan parámetros obligatorios en la orden' });
     }
 
@@ -580,9 +582,29 @@ app.post('/api/orders', authenticateToken, requireRole(['admin', 'tienda']), asy
       });
     }
 
+    // The client name is a snapshot of the registered client, never free text from the request.
+    const client = await getUserById(parseInt(client_id, 10));
+    if (!client || !client.is_active || getRoleName(client.role_id) !== 'cliente') {
+      return res.status(400).json({ success: false, message: 'El cliente seleccionado no existe o está inactivo.' });
+    }
+
+    const MAX_FILES = 10;
+    const MAX_FILE_CHARS = 7 * 1024 * 1024; // ~5 MB image once base64-encoded
+    const fileList = Array.isArray(files) ? files : [];
+    if (fileList.length > MAX_FILES) {
+      return res.status(400).json({ success: false, message: `Puede adjuntar como máximo ${MAX_FILES} imágenes por pedido.` });
+    }
+    const isAllowedFileUrl = (url: any) =>
+      typeof url === 'string' &&
+      url.length <= MAX_FILE_CHARS &&
+      (/^data:image\/(png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(url) || /^https:\/\/[^\s"'<>]+$/.test(url));
+    if (fileList.some((f: any) => !isAllowedFileUrl(f?.file_url))) {
+      return res.status(400).json({ success: false, message: 'Los adjuntos deben ser imágenes (PNG, JPG, GIF o WebP) de hasta 5 MB o enlaces https.' });
+    }
+
     const orderPayload = {
-      client_id: parseInt(client_id, 10),
-      client_name,
+      client_id: client.id,
+      client_name: client.full_name,
       created_by: req.user.id,
       priority: priority || 'medium',
       notes,
@@ -593,15 +615,18 @@ app.post('/api/orders', authenticateToken, requireRole(['admin', 'tienda']), asy
         product_size_id: parseInt(s.product_size_id, 10),
         quantity: parseInt(s.quantity, 10)
       })),
-      attributes: (attributes || []).map((a: any) => ({
-        attribute_id: parseInt(a.attribute_id, 10),
-        attribute_value_id: a.attribute_value_id ? parseInt(a.attribute_value_id, 10) : null,
-        custom_value: a.custom_value || null
-      })),
-      files: (files || []).map((f: any) => ({
-        file_url: f.file_url,
-        file_type: f.file_type || 'image/jpeg'
-      }))
+      // Optional attributes left blank are skipped; required ones are enforced in createOrder.
+      attributes: (attributes || [])
+        .map((a: any) => ({
+          attribute_id: parseInt(a.attribute_id, 10),
+          attribute_value_id: a.attribute_value_id ? parseInt(a.attribute_value_id, 10) : null,
+          custom_value: typeof a.custom_value === 'string' && a.custom_value.trim() !== '' ? a.custom_value.trim() : null
+        }))
+        .filter((a: any) => a.attribute_value_id !== null || a.custom_value !== null),
+      files: fileList.map((f: any) => {
+        const dataType = /^data:(image\/[a-z]+);/.exec(f.file_url)?.[1];
+        return { file_url: f.file_url, file_type: dataType || 'image/jpeg' };
+      })
     };
 
     const orderId = await createOrder(orderPayload);
@@ -658,6 +683,9 @@ const handleTaskStatusUpdate = async (req: any, res: any, next: any) => {
     }
 
     const targetStatus = parseInt(status_id, 10);
+    if (![1, 2, 3, 4, 5].includes(targetStatus)) {
+      return res.status(400).json({ success: false, message: 'status_id debe estar entre 1 y 5.' });
+    }
 
     // RBAC check: operarios cannot mark tasks as COMPLETED (3) directly
     if (req.user.role === 'operario' && targetStatus === 3) {

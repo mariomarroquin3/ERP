@@ -279,6 +279,29 @@ export class BusinessRuleError extends Error {
   }
 }
 
+// The business runs in El Salvador; "today" must follow its calendar, not the
+// server's UTC clock (after 18:00 local time UTC is already the next day).
+// Read lazily: this module is imported before server.ts loads .env.
+const appTimezone = () => process.env.APP_TIMEZONE || 'America/El_Salvador';
+
+/** Today's date ('YYYY-MM-DD') in the business timezone, optionally shifted by whole days. */
+export function todayInAppTz(offsetDays = 0): string {
+  const today = new Intl.DateTimeFormat('en-CA', {
+    timeZone: appTimezone(),
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  return offsetDays === 0 ? today : addDaysToDateStr(today, offsetDays);
+}
+
+/** Adds whole days to a 'YYYY-MM-DD' string without timezone drift. */
+export function addDaysToDateStr(dateStr: string, days: number): string {
+  const [y, m, d] = dateStr.split('-').map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d + days));
+  return date.toISOString().slice(0, 10);
+}
+
 // Production Scheduling Helper (Excludes Sundays as non-working days)
 export function getProductionSchedule(startDateStr: string, endDateStr: string, numStages = 10): string[] {
   const start = new Date(startDateStr + 'T12:00:00'); // Use noon to avoid timezone shift issues
@@ -771,6 +794,10 @@ export const mockDb: MockDatabase = globalAny.__mockDb;
 pg.types.setTypeParser(pg.types.builtins.DATE, (value: string) => value);
 // COUNT/SUM over integers return BIGINT, and NUMERIC(10,2) money columns come
 // back as strings by default. Both stay well inside JS number precision here.
+// TIMESTAMP (without time zone) stores local wall-clock values such as the DTE
+// generation time; return them verbatim instead of reinterpreting them in the
+// server's timezone.
+pg.types.setTypeParser(pg.types.builtins.TIMESTAMP, (value: string) => value);
 pg.types.setTypeParser(pg.types.builtins.INT8, (value: string) => Number(value));
 pg.types.setTypeParser(pg.types.builtins.NUMERIC, (value: string) => Number(value));
 
