@@ -1617,6 +1617,16 @@ export async function getInvoices(orderId?: number): Promise<any[]> {
   }
 }
 
+/** An order gets one invoice at most, and never once it is cancelled. */
+function assertInvoiceAllowed(statusId: number, invoiceCount: number): void {
+  if (statusId === 6) {
+    throw new BusinessRuleError('45011', 'ERR_TERMINAL_STATE', 'No se pueden emitir facturas para un pedido cancelado.');
+  }
+  if (invoiceCount > 0) {
+    throw new BusinessRuleError('45015', 'ERR_INVOICE_EXISTS', 'Este pedido ya tiene una factura emitida.');
+  }
+}
+
 export async function createInvoice(
   orderId: number,
   invoiceType: 'consumidor_final' | 'credito_fiscal',
@@ -1678,6 +1688,13 @@ export async function createInvoice(
 
       // Perform validation and locking inside transaction
       subtotal = await validateDiscountAuthorization(conn, orderId, discount, userRole);
+
+      // The order row is locked above, so two concurrent requests cannot both pass this check.
+      const [stateRows]: any = await conn.query(
+        'SELECT o.status_id, (SELECT COUNT(*) FROM invoices i WHERE i.order_id = o.id) AS invoice_count FROM orders o WHERE o.id = ?',
+        [orderId]
+      );
+      assertInvoiceAllowed(Number(stateRows[0].status_id), Number(stateRows[0].invoice_count));
       
       let ventasNoSujetas = 0, ventasExentas = 0, ventasGravadas = 0;
       let ivaRetenido = 0, ivaPercibido = 0, retencionRenta = 0;
@@ -1732,6 +1749,8 @@ export async function createInvoice(
     const nextNum = seq.next_number;
     seq.next_number += 1;
     invoiceNumber = `FAC-${String(nextNum).padStart(5, '0')}-${year}`;
+
+    assertInvoiceAllowed(order.status_id, mockDb.invoices.filter((i) => i.order_id === orderId).length);
 
     subtotal = order.total_price;
     if (discount > subtotal) {

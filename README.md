@@ -72,6 +72,6 @@ de ejemplo (se pierden al reiniciar). Usuarios de prueba: `admin@maquila.com` / 
 | Comando | Descripción |
 | --- | --- |
 | `npm run dev` | Servidor Express con Vite en modo desarrollo |
-| `npm run build` | Compila el frontend y el servidor en `dist/` |
+| `npm run build` | Compila el frontend en `dist/` y el servidor en `build/` |
 | `npm start` | Ejecuta el build de producción |
 | `npm run lint` | Verificación de tipos con TypeScript |
