@@ -256,17 +256,19 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                   </div>
                 </form>
 
+                {/* Demo accounts exist only in the in-memory sandbox; never show them in production. */}
+                {import.meta.env.DEV && (
                 <div className="mt-8 border-t border-slate-100 dark:border-slate-700 pt-6">
                   <h4 className="text-xs font-semibold text-slate-500 dark:text-slate-400 uppercase tracking-wider mb-3 text-center">
                     Acceso Rápido de Prueba (Demo Roles)
                   </h4>
                   <div className="grid grid-cols-2 gap-2">
                     <button
-                      onClick={() => quickLogin('mario.marroquin.2007@gmail.com', 'admin123')}
+                      onClick={() => quickLogin('admin@maquila.com', 'admin123')}
                       className="text-left px-3 py-2 border border-slate-200 dark:border-slate-700 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 flex flex-col justify-center transition"
                     >
                       <span className="font-semibold text-indigo-600 dark:text-indigo-400">Admin</span>
-                      <span className="text-[10px] text-slate-400 dark:text-slate-500">mario.marroquin.2007@gmail</span>
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500">admin@maquila.com</span>
                     </button>
                     <button
                       onClick={() => quickLogin('tienda@maquila.com', 'tienda123')}
@@ -291,6 +293,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                     </button>
                   </div>
                 </div>
+                )}
               </motion.div>
             ) : (
               <motion.div
@@ -346,7 +349,7 @@ export default function Login({ onLoginSuccess }: LoginProps) {
                           value={newPassword}
                           onChange={(e) => setNewPassword(e.target.value)}
                           className="block w-full pl-10 pr-3 py-2.5 border border-slate-200 dark:border-slate-700 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 text-slate-900 dark:text-slate-100 text-sm bg-slate-50/50 dark:bg-slate-800/50"
-                          placeholder="Mínimo 6 caracteres"
+                          placeholder="Mínimo 8 caracteres"
                         />
                       </div>
                     </motion.div>
